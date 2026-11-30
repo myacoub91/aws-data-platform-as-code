@@ -14,9 +14,13 @@ a parameterized blueprint, not a single-environment design. Every component is
 defined in a git repository and delivered through CI. It is meant to be
 re-instantiated across environments by filling in the **environment parameters** of
 §2.2 rather than rewriting prose; the body references those parameters instead of
-hard-coding them. It is realized on AWS over an S3/Iceberg lake with a **pluggable serving engine**
-(Redshift is the reference implementation; the engine's required behaviours are
-pinned by a capability contract, §8.1), and is sized against a **reference profile**
+hard-coding them. It is realized over an **object-storage/Iceberg lake** (object
+storage — S3 / GCS / ADLS …; S3/Iceberg is the worked reference substrate) with a
+**pluggable serving engine** (Redshift / BigQuery / Snowflake / Databricks SQL /
+Athena-Trino / … — Redshift and BigQuery are worked reference examples, co-equal
+under the capability contract, §8.1, that pins the engine's required behaviours),
+over an AWS reference spine for orchestration and ingestion (MWAA, Lambda/Glue). It
+is sized against a **reference profile**
 (§7) that is an illustration, not the target.
 
 Every statement carries a marker, because the point of this document is that no
@@ -40,8 +44,10 @@ expanded on first use and collected in Appendix B.
 This is a reference architecture for a **Data Platform as Code on AWS**: every
 component — ingestion, storage, transformation, serving, access, and the context
 catalog — is defined in a git repository and delivered through CI, over an
-S3/Iceberg lake with a **pluggable serving engine** beneath it (Redshift is the
-reference implementation; see the engine contract, §8.1).
+**object-storage/Iceberg lake** (S3 / GCS / ADLS …; S3/Iceberg is the worked
+reference) with a **pluggable serving engine** beneath it (Redshift and BigQuery are
+co-equal worked reference examples; see the engine contract, §8.1). The
+orchestration/ingestion spine (MWAA, Lambda/Glue) stays the AWS reference realization.
 
 It is **engine-pluggable and environment-neutral**: the shape holds across
 organisations *and across serving engines*, and what varies — the warehouse engine
@@ -62,7 +68,8 @@ The platform aims to survive turnover, to let each role do its own work from
 runbooks, and to make changing a freshness requirement a configuration change
 rather than a re-architecture.
 
-**Brownfield-aware.** Because most adopters already run a Redshift warehouse in an
+**Brownfield-aware.** Because most adopters already run a warehouse engine (often
+Redshift, sometimes BigQuery or another) in an
 unknown state, the architecture assumes it must *co-exist* with existing tables, not
 replace them, and it carries a discovery checklist (§15) rather than pretending to
 know the starting point. A greenfield account simply skips the adoption steps.
@@ -100,7 +107,7 @@ shape.
 | Parameter | Default | Consumed by |
 |---|---|---|
 | **Team composition** (analyst-only / analysts + DPE) | analysts + DPE | §2, §2.3, §6, operability claims, §11 |
-| **Serving engine** (Redshift / Snowflake / Databricks SQL / Athena-Trino / …) | Redshift (reference) | §8.1, §9, §10.4, §10.5, §10.10, cost model |
+| **Serving engine** (Redshift / BigQuery / Snowflake / Databricks SQL / Athena-Trino / …) | Redshift (worked reference); co-equal engines mapped in §8.1 | §8.1, §9, §10.4, §10.5, §10.10, cost model |
 | **Redshift form** (provisioned / Serverless / mixed) — *only when engine = Redshift* | mixed (adopt brownfield as-is + Serverless for new) | §10.4.1, cost model |
 | **Agent-catalog pattern** (A write-through / C generate-then-load) | C | §10.10, §10.10.1 |
 | **OpenMetadata hosting** (self-hosted / managed) | self-hosted (owned by DPE) | §10.12, cost model, §11 |
@@ -177,7 +184,7 @@ These describe a platform that *works* and is still a failure:
   (or, after turnover, their successor) and the analysts operate their planes, the
   design failed regardless of uptime.
 - **An agent that answers confidently and wrongly.** Worse than no agent.
-- **Two truths for one metric** — one in Redshift, one in a lake table, one in
+- **Two truths for one metric** — one in the serving engine, one in a lake table, one in
   a spreadsheet, one typed into the catalog UI. Any duplication that isn't
   explicitly temporary is a defect.
 - **A cadence change that requires touching ingestion code.** This is the
@@ -195,7 +202,7 @@ These describe a platform that *works* and is still a failure:
 | **[DECIDED]** Build, don't buy — MWAA is a sanctioned managed exception; managed OpenMetadata is a second one, used only under the `analyst-only` parameter | Connectors and semantic layer are built in-house. Vendor surface stays small; maintenance burden stays internal, owned by the DPE. |
 | **[DECIDED]** Everything as code | The repository is the only path to production. |
 | **[DECIDED]** Trunk-based development, PRs open to the data team | Requires small PRs, fast CI, and a real revert path. |
-| **[DECIDED/PARAM]** One serving engine per instantiation (§2.2); Redshift is the reference and is often already present | The lake sits underneath the engine, not beside it. A brownfield engine is adopted, not migrated (§15); the engine's behaviours are pinned by the contract (§8.1). |
+| **[DECIDED/PARAM]** One serving engine per instantiation (§2.2); the engine (Redshift, BigQuery, Snowflake, …) is co-equal under §8.1, with Redshift often already present as a brownfield engine | The object-storage lake sits underneath the engine, not beside it. A brownfield engine is adopted, not migrated (§15); the engine's behaviours are pinned by the contract (§8.1). |
 | **[DECIDED/PARAM]** Team is a small analyst group plus a DPE (default); `analyst-only` is supported | The DPE operates the platform plane; analysts operate domain work from runbooks. Self-service is a design property (§2.1), not a training programme. |
 | **[DECIDED]** No dashboards in scope | Certified marts + semantic definitions are the platform's public interface. |
 
@@ -220,7 +227,7 @@ not the target audience (§2).
 | **Query concurrency** | **20–50 concurrent BI/agent users at peak** |
 | Freshness | daily default; a small number at the cadence floor (§9.1) |
 | BI tool | none today; may be adopted later |
-| Existing Redshift state | unknown — see §15 |
+| Existing warehouse/serving-engine state | unknown — see §15 |
 
 **On capacity units.** Row counts are deliberately not the unit of measure here.
 What drives this architecture is **bytes scanned, delta size per load, and query
@@ -235,7 +242,7 @@ TB per table, external tables stop being an exception and become the default
 ## 8. Architecture overview
 
 ```
-Sources            Landing (S3 + Iceberg)      Serving (Redshift)      Context + Consumption
+Sources            Landing (object store + Iceberg)  Serving (engine)   Context + Consumption
 ─────────          ───────────────────────      ──────────────────      ─────────────────────
 SaaS APIs   ─┐     raw_<source>                 staging (native)        analysts (SQL)
 Operational ─┼ ingest ─ append-only          ─> core        ──────────> governed service
@@ -253,8 +260,9 @@ AWS services ┘     time-travellable               (external = exception)
 
 Three planes, deliberately separate:
 
-- **Data plane** — S3/Iceberg (Apache Iceberg table format) for raw and history,
-  the serving engine (reference: Redshift) for hot serving.
+- **Data plane** — object storage + Iceberg (Apache Iceberg table format; S3/Iceberg
+  as the worked reference) for raw and history, the serving engine (worked references:
+  Redshift, BigQuery) for hot serving.
 - **Control plane** — Airflow for scheduling, dbt for transformation logic.
 - **Context plane** — generated from the dbt manifest in CI, and projected into a
   **single catalog (OpenMetadata)** that serves both humans (browse/search) and
@@ -266,12 +274,17 @@ and the lake never becomes a second warehouse.
 ### 8.1 Engine-agnostic core and the serving-engine contract
 
 **[CALL, D17]** The serving engine is a **parameter** (§2.2); the portable spine is
-**S3/Iceberg + dbt + Airflow + CI**. What the platform requires of *any* serving
-engine is pinned by this capability contract. **Redshift is the reference
-implementation**, and the body's concrete mechanisms (Spectrum in §9, ANALYZE/VACUUM
-in §10.4.1, the Data API and WLM in §10.10, dynamic data masking in §10.5) are its
-*reference realization* — swap in the mapping row below for another engine; the
-*requirement* is unchanged, only the mechanism differs.
+**object-storage/Iceberg + dbt + Airflow + CI** (S3/Iceberg is the worked reference
+substrate; the object store may equally be GCS or ADLS). What the platform requires
+of *any* serving engine is pinned by this capability contract, and the listed engines
+are **co-equal** under it. **Redshift and BigQuery are worked reference examples**,
+not privileged defaults; the body's concrete Redshift mechanisms (Spectrum in §9,
+ANALYZE/VACUUM in §10.4.1, the Data API and WLM in §10.10, dynamic data masking in
+§10.5) are *one* worked reference realization — swap in the mapping row below for
+another engine (BigQuery's equivalents are noted alongside); the *requirement* is
+unchanged, only the mechanism differs. The orchestration/ingestion spine (MWAA,
+Lambda/Glue, §10.1–§10.2) remains the AWS reference realization regardless of which
+engine and object store are chosen.
 
 An engine qualifies if it provides:
 
@@ -279,7 +292,7 @@ An engine qualifies if it provides:
 |---|---|---|
 | 1 | ANSI SQL + a maintained dbt adapter | `core`/`marts` are dbt models (§10.3) |
 | 2 | Managed "native" tables + bulk load from the lake | hot serving + the load task (§9, §10.4) |
-| 3 | External / federated query over S3/Iceberg | the exception path (§9.1) and the raw→staging read |
+| 3 | External / federated query over the object store / Iceberg | the exception path (§9.1) and the raw→staging read |
 | 4 | Column-level masking + role-based grants | PII enforcement, department policy (§10.5, §10.10) |
 | 5 | A programmatic query API with result/size limits | the governed agent service (§10.10) |
 | 6 | Statistics + a maintenance model (manual or auto) + table-health signals | §10.4.1 |
@@ -288,25 +301,30 @@ An engine qualifies if it provides:
 
 **Reference mapping** (confirm against current vendor docs before building; these move):
 
-| Capability | Redshift (reference) | Snowflake | Databricks SQL | Athena / Trino |
-|---|---|---|---|---|
-| Native hot tables + load | native tables; COPY | native tables; COPY / Snowpipe | Delta tables; COPY INTO | Iceberg tables; CTAS / INSERT |
-| Lake external/federated read | Spectrum | external tables | Unity external / Delta | native query-in-place |
-| Masking + grants | dynamic data masking + GRANT | masking policies + RBAC | column masks + Unity Catalog | Lake Formation + Trino rules |
-| Programmatic query API | Redshift Data API | SQL API | SQL Statement API | Athena API / Trino client |
-| Maintenance | ANALYZE/VACUUM (provisioned) or auto (Serverless) | auto | auto (OPTIMIZE) | Iceberg compaction |
-| Concurrency isolation | WLM queue / workgroup | virtual warehouse | SQL warehouse | Trino resource groups |
-| Backup + time travel | snapshots; limited time travel | Time Travel | Delta time travel | Iceberg snapshots |
+| Capability | Redshift (worked reference) | BigQuery (worked reference) | Snowflake | Databricks SQL | Athena / Trino |
+|---|---|---|---|---|---|
+| Native hot tables + load | native tables; COPY | native tables; load jobs from the lake | native tables; COPY / Snowpipe | Delta tables; COPY INTO | Iceberg tables; CTAS / INSERT |
+| Lake external/federated read | Spectrum | BigLake external / federated tables over the object store | external tables | Unity external / Delta | native query-in-place |
+| Masking + grants | dynamic data masking + GRANT | column-level security (policy tags) + dynamic data masking + IAM / row-level security | masking policies + RBAC | column masks + Unity Catalog | Lake Formation + Trino rules |
+| Programmatic query API | Redshift Data API | BigQuery Jobs API (`maximumBytesBilled`, `maxResults`) | SQL API | SQL Statement API | Athena API / Trino client |
+| Maintenance | ANALYZE/VACUUM (provisioned) or auto (Serverless) | auto-managed statistics & storage (monitoring only) | auto | auto (OPTIMIZE) | Iceberg compaction |
+| Concurrency isolation | WLM queue / workgroup | slots / reservations (**caveat:** on-demand / free-tier BigQuery has no per-workload slot isolation) | virtual warehouse | SQL warehouse | Trino resource groups |
+| Backup + time travel | snapshots; limited time travel | time travel + table snapshots | Time Travel | Delta time travel | Iceberg snapshots |
 
-Engines that auto-manage statistics and compaction (Snowflake, Databricks) shrink
-§10.4.1 to monitoring — a simplification, not a redesign.
+Engines that auto-manage statistics and compaction (BigQuery, Snowflake, Databricks)
+shrink §10.4.1 to monitoring — a simplification, not a redesign.
 
 **One engine per instantiation.** The parameter is chosen once per environment; a
 migration between engines is a separate project, eased by raw and history living in
-the engine-neutral lake. **Staying on AWS:** Redshift, Athena/Trino, and Databricks
-on AWS keep the whole platform on AWS; Snowflake runs on AWS too; BigQuery is listed
-for adopters who extend beyond AWS, at the cost of cross-cloud movement from the S3
-lake.
+the engine-neutral, provider-neutral lake. **Engine and object store pair by cloud:**
+Redshift, Athena/Trino, and Databricks over an S3 lake keep serving and storage on
+AWS, and Snowflake runs over S3 too; **BigQuery pairs natively with a GCS lake**
+(BigLake reads GCS/Iceberg in place), so **BigQuery + GCS is a native, same-cloud
+combination — not cross-cloud movement**. Cross-cloud movement is incurred only by
+deliberately mixing an engine with an object store in another cloud (e.g. BigQuery
+reading an S3 lake, or Redshift Spectrum over GCS); that is a per-deployment choice,
+not a property of any one engine. Either way the AWS orchestration/ingestion spine
+(MWAA, Lambda/Glue) stays the reference realization.
 
 ---
 
@@ -318,12 +336,12 @@ rebuildable from the one below.
 
 | Layer | Location | Contents | Guarantees |
 |---|---|---|---|
-| `raw_<source>` | S3 + Iceberg | Append-only landing. One dataset per source object. | Replayable, time-travellable; mutated only by sanctioned erasure (§10.7) |
+| `raw_<source>` | object storage + Iceberg (S3/Iceberg in the reference) | Append-only landing. One dataset per source object. | Replayable, time-travellable; mutated only by sanctioned erasure (§10.7) |
 | `staging` | engine-native | Typed, deduplicated, current-state relation per source. No business logic. | 1:1 with source, key uniqueness, freshness tested |
 | `core` | engine-native | Conformed dimensions, business rules, joins across sources | Documented grain, referential tests |
 | `marts_<domain>` | engine-native | Star schemas per domain. The only thing consumers touch. | Certified (§10.3) |
 
-**Why raw lives only in S3:** it is the replay source. If raw is duplicated into
+**Why raw lives only in the object store:** it is the replay source. If raw is duplicated into
 the serving engine, a cadence change or backfill has two possible origins and no way
 to tell which is authoritative. **[DECIDED]** Raw is never bulk-duplicated into the
 serving engine.
@@ -362,9 +380,11 @@ promise, should an agent query it?
 
 ### 9.1 Iceberg's role, its limits, and the cadence floor
 
-**[CALL]** Iceberg covers raw, history, and erasure. Native engine tables (reference:
-Redshift) cover hot serving. External/federated tables over Iceberg (reference:
-Redshift Spectrum) are a **documented per-table exception**, not a default path.
+**[CALL]** Iceberg stays the reference table format and covers raw, history, and
+erasure over the object store. Native engine tables (worked references: Redshift
+native tables, BigQuery native tables) cover hot serving. External/federated tables
+over Iceberg (worked references: Redshift Spectrum, BigQuery BigLake) are a
+**documented per-table exception**, not a default path.
 
 Rationale: incremental load cost scales with *delta* size, not table size. A
 100 GB table with a 500 MB delta is a seconds-long bulk load plus a MERGE. External
@@ -373,10 +393,10 @@ keys, and carry higher latency. Putting hot, frequently-joined data behind exter
 tables buys lake query performance with warehouse operational complexity.
 
 Legitimate exceptions, recorded in model metadata:
-- cold or archival data beyond Redshift retention,
+- cold or archival data beyond the serving engine's retention,
 - very wide fact tables where queries touch a small column/row slice,
-- datasets that must be readable by a non-Redshift engine,
-- tables beyond roughly 10 TB, where the COPY cost genuinely dominates.
+- datasets that must be readable by an engine other than the serving engine,
+- tables beyond roughly 10 TB, where the bulk-load cost genuinely dominates.
 
 Iceberg additionally earns its place through **erasure** — row-level deletes
 make "delete subject X everywhere" tractable in a way plain Parquet does not.
@@ -390,8 +410,9 @@ sprawl, and needs a *different physical pattern* — continuous auto-optimizatio
 cadence. Treat sub-hourly as a per-table decision with its own cost line, not a
 property of the whole platform.
 
-*Verify current Redshift/Iceberg capability limits (write support, row-level
-deletes, time travel) against current AWS documentation before implementation, and
+*Verify current engine/Iceberg capability limits (write support, row-level
+deletes, time travel) against the chosen engine's and object store's current
+documentation before implementation, and
 pin them once the commit engine is chosen (§10.1). These evolve quickly.*
 
 ### 9.2 What a domain is
@@ -610,7 +631,7 @@ schema *is* the DDL, authored once and generated into both places.)
 
 #### 10.4.1 Scheduled maintenance — provisioned and Serverless paths
 
-*This section is the Redshift **reference realization** of capability 6 (§8.1).
+*This section is one worked **reference realization** (Redshift) of capability 6 (§8.1).
 Engines that auto-manage statistics and compaction (Snowflake, BigQuery, Databricks)
 reduce it to the monitoring + health-report steps; the requirement — stats are
 current, tables stay healthy, and every action is logged — is unchanged.*
@@ -1294,7 +1315,7 @@ roles is reachable only as an admin.
 
 | # | Decision |
 |---|---|
-| D1 | Reference architecture for a Data Platform as Code on AWS (Redshift serving engine, S3/Iceberg lake); environment-neutral, sized against a reference profile (§7); small analyst team **plus a Data Platform Engineer** (DPE default; `analyst-only` is a supported parameter, §2.2) |
+| D1 | Reference architecture for a Data Platform as Code on AWS (co-equal serving engine — Redshift / BigQuery / Snowflake / … — over a provider-neutral object-storage/Iceberg lake, with S3/Iceberg as the worked reference and the AWS orchestration/ingestion spine as the reference realization); environment-neutral, sized against a reference profile (§7); small analyst team **plus a Data Platform Engineer** (DPE default; `analyst-only` is a supported parameter, §2.2) |
 | D2 | Build not buy; MWAA a sanctioned managed exception; managed OpenMetadata a second exception, used under `analyst-only` |
 | D3 | Step Functions dropped |
 | D4 | Cadence is a contract property within the cadence floor (§9.1); acquisition and transformation scheduled independently; raw always replayable |
@@ -1310,7 +1331,7 @@ roles is reachable only as an admin.
 | D14 | Alerting: Slack primary, PagerDuty for P1 only; no 24×7 on-call by default |
 | D15 | Prod deploys are manual via `workflow_dispatch`; dev deploys automatically on merge |
 | D16 | **One automated catalog (OpenMetadata) serves humans and agents; source of truth stays dbt-in-git** |
-| D17 | **Engine-agnostic: the serving engine is a parameter (§2.2) bound by a capability contract (§8.1); Redshift is the reference implementation; the portable spine is S3/Iceberg + dbt + Airflow + CI** |
+| D17 | **Engine- and storage-substrate-neutral: the serving engine (Redshift / BigQuery / Snowflake / Databricks SQL / Athena-Trino / …) is a co-equal parameter (§2.2) bound by a capability contract (§8.1), and the lake is provider-neutral object storage (S3 / GCS / ADLS …). Redshift and BigQuery are worked reference engines and S3/Iceberg the worked reference substrate — none is a privileged default. The portable spine is object-storage/Iceberg + dbt + Airflow + CI; the AWS orchestration/ingestion spine (MWAA, Lambda/Glue) is its reference realization. [extended by C43, C44]** |
 
 ### Architect's calls
 
@@ -1358,6 +1379,8 @@ roles is reachable only as an admin.
 | C40 | **Staging `sources.yml` generated from the load-task schema (single definition)** | Cheaply |
 | C41 | **Registry (`products.yml`) + DAG-factory input contract defined; §10.9 and §10.8.1 reconciled** | Cheaply |
 | C42 | **Code mode (code execution over MCP) deferred; cheap server-side token hygiene first; revisit triggers in §10.10.3** | Cheaply |
+| C43 | **Storage substrate is provider-neutral object storage (S3 / GCS / ADLS …), not assumed-S3; S3/Iceberg stays the worked reference and Iceberg stays the reference table format (§8, §8.1, §9)** | Cheaply |
+| C44 | **BigQuery is a first-class, co-equal serving engine with a full §8.1 capability row (BigLake lake read; policy tags + masking + IAM/RLS; Jobs API; auto-managed maintenance; slots/reservations with the on-demand/free-tier no-slot-isolation caveat; time travel + snapshots); Redshift reframed from "the" reference implementation to "a" worked reference example; BigQuery + GCS reframed as native, not cross-cloud** | Cheaply |
 
 ---
 
@@ -1696,7 +1719,7 @@ written into the catalog UI.
 | DPE | Data Platform Engineer — owner of the platform/infra plane (§2.3) |
 | DSL | Domain-specific language — a custom mini-language; §10.9 treats building one as a failure mode |
 | EL / ELT / T | Extract-Load / Extract-Load-Transform / Transform step |
-| Iceberg | Apache Iceberg — the open table format over S3 used for raw/history/erasure |
+| Iceberg | Apache Iceberg — the reference open table format over object storage (S3 in the reference realization) used for raw/history/erasure |
 | MCP | Model Context Protocol — the protocol the thin agent adapter speaks (§10.10) |
 | MWAA | Amazon Managed Workflows for Apache Airflow — the single orchestrator |
 | PII | Personally identifiable information |
